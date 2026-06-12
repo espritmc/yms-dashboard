@@ -98,7 +98,7 @@ def render():
     
     import importlib.util
     
-    _spc_path = os.path.join(os.path.dirname(__file__), "..", "src", "yms", "analysis", "spc_control_charts.py")
+    _spc_path = os.path.join(os.path.dirname(__file__), "..", "..", "src", "yms", "analysis", "spc_control_charts.py")
     
     _spc_spec = importlib.util.spec_from_file_location("spc_control_charts", os.path.abspath(_spc_path))
     
