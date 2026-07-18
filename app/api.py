@@ -12,7 +12,7 @@ import numpy as np
 from fastapi import FastAPI, File, UploadFile, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import sqlite3
 
 from database import get_connection, run_query, insert_query, init_db
@@ -62,6 +62,7 @@ class LotCreate(BaseModel):
     lot_id: str
     product_id: Optional[str] = None
     status: str = "In Progress"
+    yield_rate: Optional[float] = Field(default=None, ge=0, le=1)
 
 
 class MeasurementCreate(BaseModel):
@@ -148,6 +149,7 @@ def _import_dataframe(df: pd.DataFrame, table: str) -> int:
                 "start_time": _find_col(df, ["start_time", "start"]),
                 "end_time": _find_col(df, ["end_time", "end"]),
                 "status": _find_col(df, ["status"]),
+                "yield": _find_col(df, ["yield", "yield_rate"]),
             }
             count = 0
             for _, row in df.iterrows():
@@ -157,10 +159,22 @@ def _import_dataframe(df: pd.DataFrame, table: str) -> int:
                     "Start_Time": str(row.get(mapping["start_time"], "")),
                     "End_Time": str(row.get(mapping["end_time"], "")),
                     "Status": str(row.get(mapping["status"], "In Progress")),
+                    "Yield": _optional_yield(row.get(mapping["yield"])),
                 }
                 conn.execute(
-                    "INSERT OR REPLACE INTO Lots (Lot_ID, Product_ID, Start_Time, End_Time, Status) VALUES (?,?,?,?,?)",
-                    [vals["Lot_ID"], vals["Product_ID"], vals["Start_Time"], vals["End_Time"], vals["Status"]],
+                    """INSERT INTO Lots
+                       (Lot_ID, Product_ID, Start_Time, End_Time, Status, Yield)
+                       VALUES (?,?,?,?,?,?)
+                       ON CONFLICT(Lot_ID) DO UPDATE SET
+                           Product_ID = excluded.Product_ID,
+                           Start_Time = excluded.Start_Time,
+                           End_Time = excluded.End_Time,
+                           Status = excluded.Status,
+                           Yield = COALESCE(excluded.Yield, Lots.Yield)""",
+                    [
+                        vals["Lot_ID"], vals["Product_ID"], vals["Start_Time"],
+                        vals["End_Time"], vals["Status"], vals["Yield"],
+                    ],
                 )
                 count += 1
 
@@ -225,6 +239,16 @@ def _find_col(df: pd.DataFrame, candidates: List[str]) -> Optional[str]:
     return None
 
 
+def _optional_yield(value) -> Optional[float]:
+    """Normalize an optional fractional yield value and validate its range."""
+    if value is None or pd.isna(value) or str(value).strip() == "":
+        return None
+    result = float(value)
+    if not 0 <= result <= 1:
+        raise ValueError("Yield must be a fraction between 0 and 1 (for example, 0.95).")
+    return result
+
+
 # ─── Template Download ─────────────────────────────────────
 
 @app.get("/api/template/{table}")
@@ -233,7 +257,7 @@ def download_template(table: str):
     templates = {
         "measurements": pd.DataFrame(columns=["Lot_ID", "Timestamp", "Parameter_Name", "Value", "Recipe"]),
         "defects": pd.DataFrame(columns=["Lot_ID", "Wafer_ID", "Defect_Type", "Count", "Severity", "Timestamp"]),
-        "lots": pd.DataFrame(columns=["Lot_ID", "Product_ID", "Start_Time", "End_Time", "Status"]),
+        "lots": pd.DataFrame(columns=["Lot_ID", "Product_ID", "Start_Time", "End_Time", "Status", "Yield"]),
     }
     if table not in templates:
         raise HTTPException(404, f"Unknown template: {table}. Use: measurements, defects, lots")
@@ -274,9 +298,14 @@ def get_lot(lot_id: str):
 
 @app.post("/api/lots")
 def create_lot(lot: LotCreate):
+    yield_value = _optional_yield(lot.yield_rate)
     insert_query(
-        "INSERT OR REPLACE INTO Lots (Lot_ID, Product_ID, Status) VALUES (?,?,?)",
-        [lot.lot_id, lot.product_id, lot.status],
+        """INSERT INTO Lots (Lot_ID, Product_ID, Status, Yield) VALUES (?,?,?,?)
+           ON CONFLICT(Lot_ID) DO UPDATE SET
+               Product_ID = excluded.Product_ID,
+               Status = excluded.Status,
+               Yield = COALESCE(excluded.Yield, Lots.Yield)""",
+        [lot.lot_id, lot.product_id, lot.status, yield_value],
     )
     return {"status": "created", "lot_id": lot.lot_id}
 
@@ -592,14 +621,20 @@ def correlation_analysis(
         return {"error": "No measurement data"}
 
     df = raw.pivot(index="Lot_ID", columns="Parameter_Name", values="Mean_Value").reset_index()
-    lots = run_query("SELECT Lot_ID, Yield FROM Lots")
-    if not lots.empty:
-        df = df.merge(lots[["Lot_ID", "Yield"]], on="Lot_ID", how="left")
-        df["Yield"] = df["Yield"].fillna(0.85)
+    lots = run_query("SELECT Lot_ID, Yield FROM Lots WHERE Yield IS NOT NULL")
+    if lots.empty:
+        return {"error": "No yield data. Add fractional Yield values (0–1) to Lots first."}
 
-    numeric_cols = [c for c in df.columns if c not in ("Lot_ID",) and df[c].dtype in ("float64", "int64")]
-    yield_col = "Yield" if "Yield" in df.columns else numeric_cols[-1]
+    df = df.merge(lots[["Lot_ID", "Yield"]], on="Lot_ID", how="inner")
+    df = df.dropna(subset=["Yield"])
+    if len(df) < 3:
+        return {"error": "At least 3 lots with both measurements and yield are required."}
+
+    numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+    yield_col = "Yield"
     param_cols = [c for c in numeric_cols if c != yield_col]
+    if not param_cols:
+        return {"error": "No numeric measurement parameters are available for correlation."}
 
     _eng_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                               "src", "yms", "analysis", "correlation_engine.py")
@@ -609,6 +644,8 @@ def correlation_analysis(
     eng = _mod.CorrelationAnalysis()
 
     ranking = eng.analyze(df, param_cols, yield_col, method=method)
+    if ranking.empty:
+        return {"error": "Not enough paired parameter and yield observations for correlation."}
     key_params = eng.find_key_params(ranking, min_corr=min_corr, max_p=max_p)
 
     return {

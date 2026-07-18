@@ -9,8 +9,10 @@ import sys
 
 # 确保能导入 app 模块
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from app.database import init_db
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "..", "app", "yms_data.db")
+init_db()
 conn = sqlite3.connect(DB_PATH)
 cursor = conn.cursor()
 
@@ -35,10 +37,11 @@ for i in range(1, 21):
     start = datetime.datetime(2026, 4, 1) + datetime.timedelta(days=random.randint(0, 35))
     end = start + datetime.timedelta(hours=random.randint(12, 72))
     status = "Completed" if i <= 15 else random.choice(["In Progress", "On Hold"])
-    lots.append((lot_id, product, start.isoformat(), end.isoformat(), status))
+    yield_value = round(random.uniform(0.85, 0.98), 4) if status == "Completed" else None
+    lots.append((lot_id, product, start.isoformat(), end.isoformat(), status, yield_value))
 
 cursor.executemany(
-    "INSERT INTO Lots (Lot_ID, Product_ID, Start_Time, End_Time, Status) VALUES (?,?,?,?,?)",
+    "INSERT INTO Lots (Lot_ID, Product_ID, Start_Time, End_Time, Status, Yield) VALUES (?,?,?,?,?,?)",
     lots
 )
 print(f"Lots: {len(lots)} 条")

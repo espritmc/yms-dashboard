@@ -4,6 +4,13 @@ import pandas as pd
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "yms_data.db")
 
+
+def _ensure_column(cursor, table, column, definition):
+    """Add a column when upgrading an existing SQLite database."""
+    columns = {row[1] for row in cursor.execute(f"PRAGMA table_info({table})")}
+    if column not in columns:
+        cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
 def init_db():
     """Initialize the database and create tables if they don't exist."""
     conn = sqlite3.connect(DB_PATH)
@@ -16,9 +23,16 @@ def init_db():
             Product_ID TEXT,
             Start_Time TIMESTAMP,
             End_Time TIMESTAMP,
-            Status TEXT DEFAULT 'In Progress'
+            Status TEXT DEFAULT 'In Progress',
+            Yield REAL CHECK (Yield IS NULL OR (Yield >= 0 AND Yield <= 1))
         )
     ''')
+    _ensure_column(
+        cursor,
+        "Lots",
+        "Yield",
+        "REAL CHECK (Yield IS NULL OR (Yield >= 0 AND Yield <= 1))",
+    )
     
     # Table: Measurements (For Trend Chart)
     cursor.execute('''

@@ -1,4 +1,5 @@
 """Regenerate YMS mock data with richer defects for Yield Analysis demo."""
+import datetime
 import sys, os, numpy as np
 
 os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app"))
@@ -19,37 +20,47 @@ np.random.seed(42)
 # ── Lots (20 lots, 5 products) ──
 products = ["A100", "B200", "C300", "D400", "E500"]
 lot_ids = []
+base_yield = np.random.uniform(0.85, 0.98, 20)
 for i in range(20):
     lid = f"LOT-{i+1:04d}"
     prod = products[i % 5]
     status = "Completed" if i < 16 else ("In Progress" if i < 18 else "On Hold")
-    insert_query("INSERT INTO Lots (Lot_ID, Product_ID, Status) VALUES (?, ?, ?)",
-                 (lid, prod, status))
+    yield_value = float(base_yield[i]) if status == "Completed" else None
+    insert_query("INSERT INTO Lots (Lot_ID, Product_ID, Status, Yield) VALUES (?, ?, ?, ?)",
+                 (lid, prod, status, yield_value))
     lot_ids.append(lid)
 print(f"Created {len(lot_ids)} lots")
 
-# ── Measurements (6 params × 16 completed lots ≈ 1000 points) ──
+# ── Measurements (6 params × 16 completed lots × 10 readings = 960 points) ──
 params = ["CD_nm", "THK_A", "ETCH_Rate", "Pressure_mT", "Temp_C", "Uniformity_pct"]
 param_means = {"CD_nm": 100, "THK_A": 5000, "ETCH_Rate": 1000, "Pressure_mT": 50, "Temp_C": 250, "Uniformity_pct": 2.0}
 param_std = {"CD_nm": 1.5, "THK_A": 30, "ETCH_Rate": 25, "Pressure_mT": 0.8, "Temp_C": 3, "Uniformity_pct": 0.15}
 param_corr_with_yield = {"CD_nm": -0.55, "THK_A": 0.20, "ETCH_Rate": -0.40, "Pressure_mT": 0.35, "Temp_C": -0.30, "Uniformity_pct": -0.60}
 
 # Generate measurements with realistic correlations to yield
-base_yield = np.random.uniform(0.85, 0.98, 16)
 for i, lid in enumerate(lot_ids[:16]):  # completed lots
     ly = base_yield[i]
-    for param in params:
+    lot_start = datetime.datetime(2026, 4, 1, 8, 0) + datetime.timedelta(days=i * 2)
+    for param_index, param in enumerate(params):
         mu = param_means[param]
         sd = param_std[param]
         corr = param_corr_with_yield[param]
         # Induce correlation: shift mean based on lot yield
         adjusted_mu = mu + corr * (ly - 0.91) * sd * 3
-        value = np.random.normal(adjusted_mu, sd)
-        insert_query(
-            "INSERT INTO Measurements (Lot_ID, Parameter_Name, Value, Recipe) VALUES (?, ?, ?, ?)",
-            (lid, param, round(value, 3), f"RECIPE_{products[i%5]}")
-        )
-print(f"Created {16 * len(params)} measurements for {16} lots")
+        step_start = lot_start + datetime.timedelta(hours=param_index * 4)
+        for reading_index in range(10):
+            value = np.random.normal(adjusted_mu, sd)
+            timestamp = step_start + datetime.timedelta(minutes=reading_index * 20)
+            insert_query(
+                """INSERT INTO Measurements
+                   (Lot_ID, Timestamp, Parameter_Name, Value, Recipe)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (
+                    lid, timestamp.isoformat(), param, round(value, 3),
+                    f"RECIPE_{products[i%5]}",
+                ),
+            )
+print(f"Created {16 * len(params) * 10} measurements for {16} lots")
 
 # ── Defects (rich: 9 types, 4 severities, ~400 defects across 16 lots) ──
 defect_types = [

@@ -4,6 +4,7 @@ from cache_utils import cached_static_query, cached_aggregate_query, cached_list
 from database import run_query
 import plotly.express as px
 import plotly.graph_objects as go
+import pandas as pd
 import datetime
 
 import sys, os

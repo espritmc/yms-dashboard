@@ -23,6 +23,7 @@ class CorrelationAnalysis:
 
         Returns DataFrame sorted by |correlation| descending.
         """
+        columns = ["Parameter", "Correlation", "Abs_Correlation", "P_value", "Significance"]
         results = []
         for param in param_cols:
             mask = df[[param, yield_col]].notna().all(axis=1)
@@ -47,7 +48,10 @@ class CorrelationAnalysis:
                 "Abs_Correlation": round(abs(corr), 4),
                 "P_value": round(p, 6), "Significance": sig,
             })
-        return pd.DataFrame(results).sort_values("Abs_Correlation", ascending=False).reset_index(drop=True)
+        ranking = pd.DataFrame(results, columns=columns)
+        if ranking.empty:
+            return ranking
+        return ranking.sort_values("Abs_Correlation", ascending=False).reset_index(drop=True)
 
     def cross_correlation_matrix(self, df: pd.DataFrame,
                                   columns: Optional[List[str]] = None,

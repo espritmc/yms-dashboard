@@ -48,24 +48,23 @@ def render_correlation_page(db_run_query=None):
             st.warning("No measurement data in database.")
             return
         df = raw.pivot(index="Lot_ID", columns="Parameter_Name", values="Mean_Value").reset_index()
-        # Add yield: from lot completion status (simplified)
-        lots = db_run_query("SELECT Lot_ID, Yield FROM Lots")
-        if not lots.empty:
-            df = df.merge(lots[["Lot_ID", "Yield"]], on="Lot_ID", how="left")
-            df["Yield"] = df["Yield"].fillna(0.85)
+        # Merge only lots that have a real, fractional yield value.
+        lots = db_run_query("SELECT Lot_ID, Yield FROM Lots WHERE Yield IS NOT NULL")
+        if lots.empty:
+            st.warning("No yield data in Lots. Add Yield values between 0 and 1 via Data Upload.")
+            return
+        df = df.merge(lots[["Lot_ID", "Yield"]], on="Lot_ID", how="inner")
+        df = df.dropna(subset=["Yield"])
+        if len(df) < 3:
+            st.warning("Need at least 3 lots with both measurement and yield data.")
+            return
 
-        numeric_cols = [c for c in df.columns if c not in ("Lot_ID",) and df[c].dtype in ("float64", "int64")]
-        yield_candidates = ["Yield", "yield_rate"]
-        for yc in yield_candidates:
-            if yc in df.columns:
-                yield_col = yc
-                break
-        if yield_col is None and len(numeric_cols) > 1:
-            yield_col = numeric_cols[-1]  # Last column as fallback
+        numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+        yield_col = "Yield"
 
         with src_col2:
             st.metric("Lots", len(df))
-            st.metric("Parameters", len(numeric_cols) - 1)
+            st.metric("Parameters", max(len(numeric_cols) - 1, 0))
             st.metric("Yield Column", yield_col or "N/A")
 
     else:
@@ -105,6 +104,9 @@ def render_correlation_page(db_run_query=None):
 
     # ── Run Analysis ──
     ranking = corr_eng.analyze(df, param_cols, yield_col, method=method)
+    if ranking.empty:
+        st.warning("Not enough paired observations to calculate correlation.")
+        return
     corr_matrix = corr_eng.cross_correlation_matrix(df, param_cols + [yield_col], method=method)
     key_params = corr_eng.find_key_params(ranking, min_corr=min_corr, max_p=max_p)
 

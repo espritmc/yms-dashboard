@@ -1,7 +1,8 @@
 """YMS Data Upload Module."""
 import streamlit as st
 from cache_utils import cached_static_query, cached_aggregate_query, cached_list_query, cached_detail_query
-from database import run_query
+from database import get_connection, run_query
+import datetime
 import io
 import pandas as pd
 
@@ -31,7 +32,7 @@ def render():
     
         - **Defects**: `Lot_ID, Wafer_ID, Defect_Type, Count, Severity, Timestamp`
     
-        - **Lots**: `Lot_ID, Product_ID, Start_Time, End_Time, Status`
+        - **Lots**: `Lot_ID, Product_ID, Start_Time, End_Time, Status, Yield`
     
         """)
     
@@ -116,7 +117,7 @@ def render():
     
             st.download_button("📥 Lots Template",
     
-                               data="Lot_ID,Product_ID,Start_Time,End_Time,Status\nLOT-001,DEVICE-A,2026-05-01T08:00:00,2026-05-02T08:00:00,Completed\n",
+                               data="Lot_ID,Product_ID,Start_Time,End_Time,Status,Yield\nLOT-001,DEVICE-A,2026-05-01T08:00:00,2026-05-02T08:00:00,Completed,0.935\n",
     
                                file_name="yms_lots_template.csv", mime="text/csv")
     
@@ -141,15 +142,6 @@ def render():
                 recipe = st.text_input("Recipe", "ETCH_001")
     
                 if st.form_submit_button("Add"):
-    
-                    get_connection().execute(
-    
-                        "INSERT INTO Measurements (Lot_ID, Timestamp, Parameter_Name, Value, Recipe) VALUES (?,?,?,?,?)",
-    
-                        [lot, datetime.datetime.now().isoformat(), param, val, recipe],
-    
-                    ).connection.commit() if False else None
-    
                     conn = get_connection()
     
                     conn.execute(
@@ -213,6 +205,11 @@ def render():
                 product = st.text_input("Product ID", "DEVICE-A")
     
                 status = st.selectbox("Status", ["In Progress", "Completed", "On Hold", "Scrapped"])
+
+                yield_value = st.number_input(
+                    "Yield (0–1)", min_value=0.0, max_value=1.0, value=0.95, step=0.001,
+                    help="Example: enter 0.95 for 95% yield.",
+                )
     
                 if st.form_submit_button("Add"):
     
@@ -220,9 +217,9 @@ def render():
     
                     conn.execute(
     
-                        "INSERT OR REPLACE INTO Lots (Lot_ID, Product_ID, Status) VALUES (?,?,?)",
+                        "INSERT OR REPLACE INTO Lots (Lot_ID, Product_ID, Status, Yield) VALUES (?,?,?,?)",
     
-                        [lot, product, status],
+                        [lot, product, status, yield_value],
     
                     )
     
